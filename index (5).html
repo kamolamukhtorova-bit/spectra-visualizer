@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spectra</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300&family=Outfit:wght@100;300&display=swap" rel="stylesheet">
+<style>
+  :root { --green:#3DFFA8; --blue:#3AB8FF; --violet:#9B6BFF; --text:#F2F5FF; --glass:#FFFFFF14; }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column;
+    align-items: center; justify-content: space-between; gap: 32px; padding: 28px 20px;
+    font-family: Outfit, sans-serif; font-weight: 300; color: var(--text); text-align: center;
+    background:
+      radial-gradient(60% 45% at 15% 20%, color-mix(in srgb, var(--green) 15%, transparent), transparent),
+      radial-gradient(60% 50% at 85% 30%, color-mix(in srgb, var(--blue) 17%, transparent), transparent),
+      radial-gradient(70% 55% at 50% 90%, color-mix(in srgb, var(--violet) 20%, transparent), transparent),
+      #05060A;
+  }
+  header { align-self: stretch; display: flex; justify-content: space-between; align-items: center; min-height: 40px; font-size: 1.1rem; letter-spacing: .5em; }
+  h1 { font-weight: 100; font-size: clamp(2.8rem, 9vw, 6.5rem); line-height: 1.1; }
+  .tempo { font-family: "JetBrains Mono", monospace; opacity: .7; margin-top: 8px; }
+  .bar {
+    display: flex; flex-direction: column; align-items: center; gap: 14px;
+    padding: 18px; width: min(100%, 560px); border-radius: 32px;
+    background: var(--glass); border: 1px solid #FFFFFF1F;
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+    box-shadow: 0 20px 60px #0008;
+  }
+  button { font: inherit; color: inherit; cursor: pointer; border: 1px solid #FFFFFF26; background: var(--glass); transition: transform .2s, box-shadow .2s, background .2s; }
+  button:hover { transform: translateY(-2px); box-shadow: 0 8px 28px #3AB8FF55; }
+  button:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+  #play { width: 96px; height: 96px; border-radius: 50%; display: grid; place-items: center; }
+  #play svg { width: 36px; height: 36px; fill: currentColor; }
+  .tracks { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+  .tracks:not(.themes) button { padding: 10px 18px; border-radius: 99px; }
+  .tracks:not(.themes) button[aria-pressed="true"] { background: linear-gradient(90deg, var(--green), var(--blue), var(--violet)); color: #05060A; }
+  .row { display: flex; align-items: center; gap: 16px; }
+  #mic, #full { padding: 10px 18px; border-radius: 99px; font-size: 1rem; letter-spacing: normal; }
+  #mic[aria-pressed="true"] { background: var(--text); color: #05060A; }
+  .themes button { width: 30px; height: 30px; border-radius: 50%; }
+  .themes button[aria-pressed="true"] { outline: 2px solid var(--text); outline-offset: 2px; }
+  header, .bar { transition: opacity .5s; }
+  body.idle { cursor: none; }
+  body.idle header, body.idle .bar { opacity: 0; pointer-events: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; }
+  main { margin-bottom: auto; }
+  h1 { font-size: clamp(2rem, 6vw, 3.5rem); }
+  @media (prefers-reduced-motion: reduce) { button { transition: none; } button:hover { transform: none; } }
+</style>
+</head>
+<body>
+<canvas id="stage" aria-hidden="true"></canvas>
+<header>SPECTRA <button id="full">Fullscreen</button></header>
+<main>
+  <h1 id="title"></h1>
+  <p class="tempo" id="tempo"></p>
+  <p class="tempo" id="detected">Detected: -- BPM</p>
+</main>
+<div class="bar">
+  <div class="row">
+    <button id="play" aria-label="Play"><svg viewBox="0 0 24 24"><path id="icon"/></svg></button>
+    <button id="mic" aria-pressed="false">Mic</button>
+  </div>
+  <div class="tracks" id="tracks"></div>
+  <div class="tracks" id="modes">
+    <button aria-pressed="true">Bars</button>
+    <button aria-pressed="false">Ring</button>
+    <button aria-pressed="false">Particles</button>
+  </div>
+  <div class="tracks themes" id="themes"></div>
+</div>
+
+<script>
+// ---------- Tracks ----------
+// Notes are MIDI numbers (60 = middle C). Each bar has 16 steps.
+const TRACKS = [
+  { name: "Midnight Drift", bpm: 92, wave: "sine",
+    chords: [[57,60,64], [53,57,60], [48,52,55], [55,59,62]],
+    kick: [0,10], snare: [4,12], hat: [0,2,4,6,8,10,12,14],
+    bass: [0,7,10], melody: [0,6,12] },
+  { name: "Neon Tide", bpm: 112, wave: "triangle",
+    chords: [[50,53,57], [46,50,53], [53,57,60], [48,52,55]],
+    kick: [0,4,8,12], snare: [4,12], hat: [2,6,10,14],
+    bass: [0,3,6,8,11,14], melody: [0,3,6,10,12,14] },
+  { name: "Violet Rush", bpm: 128, wave: "square",
+    chords: [[52,55,59], [48,52,55], [55,59,62], [50,54,57]],
+    kick: [0,4,8,12], snare: [4,12], hat: [0,2,3,6,8,10,11,14],
+    bass: [2,6,10,14], melody: [0,2,4,7,8,10,12,15] }
+];
+
+let ctx, bus, noise, timer, output, analyser, levels, bassAnalyser, bassWave, hitAnalyser, hitNow, hitBefore, tap;
+let mic = null, micRequest = 0;
+let current = 0, playing = false, step = 0, nextTime = 0;
+
+// ---------- Sounds ----------
+const freq = n => 440 * Math.pow(2, (n - 69) / 12);
+
+// A volume shape: quick fade in, then fade out
+function envelope(time, peak, attack, length) {
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, time);
+  g.gain.exponentialRampToValueAtTime(peak, time + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, time + length);
+  g.connect(bus);
+  return g;
+}
+
+function tone(time, note, type, peak, attack, length) {
+  const o = ctx.createOscillator();
+  o.type = type;
+  o.frequency.value = freq(note);
+  o.connect(envelope(time, peak, attack, length));
+  o.start(time);
+  o.stop(time + length);
+}
+
+function kick(time) {
+  const o = ctx.createOscillator();
+  o.frequency.setValueAtTime(150, time);
+  o.frequency.exponentialRampToValueAtTime(45, time + 0.15);
+  o.connect(envelope(time, 0.9, 0.005, 0.35));
+  o.start(time);
+  o.stop(time + 0.35);
+}
+
+// Snare and hi-hat are filtered noise
+function hiss(time, cutoff, peak, length) {
+  const source = ctx.createBufferSource();
+  const filter = ctx.createBiquadFilter();
+  source.buffer = noise;
+  filter.type = "highpass";
+  filter.frequency.value = cutoff;
+  source.connect(filter).connect(envelope(time, peak, 0.002, length));
+  source.start(time);
+  source.stop(time + length);
+}
+
+// ---------- Scheduler ----------
+function playStep(s, time) {
+  const t = TRACKS[current];
+  const beat = s % 16;
+  const chord = t.chords[Math.floor(s / 16)];
+  const sixteenth = 60 / t.bpm / 4;
+
+  if (t.kick.includes(beat)) kick(time);
+  if (t.snare.includes(beat)) hiss(time, 1500, 0.35, 0.18);
+  if (t.hat.includes(beat)) hiss(time, 7000, 0.15, 0.05);
+  if (t.bass.includes(beat)) tone(time, chord[0] - 12, "sawtooth", 0.12, 0.01, sixteenth * 2);
+  if (beat === 0) chord.forEach(n => tone(time, n, "triangle", 0.07, 0.4, sixteenth * 16));
+  const i = t.melody.indexOf(beat);
+  if (i !== -1) tone(time, chord[i % 3] + 12, t.wave, t.wave === "square" ? 0.05 : 0.12, 0.01, sixteenth * 3);
+}
+
+// Runs often and books any notes due soon on the precise audio clock
+function schedule() {
+  // Look further ahead in hidden tabs, where timers run slowly
+  const ahead = document.hidden ? 1.5 : 0.12;
+  while (nextTime < ctx.currentTime + ahead) {
+    playStep(step, nextTime);
+    nextTime += 60 / TRACKS[current].bpm / 4;
+    step = (step + 1) % 64;
+  }
+}
+
+// ---------- Controls ----------
+function setupAudio() {
+  if (!ctx) {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    noise = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+    const data = noise.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  }
+  if (!analyser) {
+    // All sound goes: bus -> compressor -> analyser -> speakers
+    output = ctx.createDynamicsCompressor();
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 4096;
+    analyser.smoothingTimeConstant = 0.8;
+    analyser.minDecibels = -85;
+    analyser.maxDecibels = -20;
+    levels = new Uint8Array(analyser.frequencyBinCount);
+    output.connect(ctx.destination);
+    tap = ctx.createGain();
+    output.connect(tap);
+    tap.connect(analyser);
+
+    // Beat detector listens to the bass only
+    const lowpass = ctx.createBiquadFilter();
+    lowpass.type = "lowpass";
+    lowpass.frequency.value = 150;
+    bassAnalyser = ctx.createAnalyser();
+    bassAnalyser.fftSize = 1024;
+    bassWave = new Float32Array(bassAnalyser.fftSize);
+    tap.connect(lowpass).connect(bassAnalyser);
+
+    // Tempo listens for new hits at any pitch, so it needs no smoothing
+    hitAnalyser = ctx.createAnalyser();
+    hitAnalyser.fftSize = 1024;
+    hitAnalyser.smoothingTimeConstant = 0;
+    hitNow = new Uint8Array(hitAnalyser.frequencyBinCount);
+    hitBefore = new Uint8Array(hitAnalyser.frequencyBinCount);
+    tap.connect(hitAnalyser);
+  }
+  ctx.resume();
+}
+
+function start() {
+  stopMic();
+  setupAudio();
+  bus = ctx.createGain();
+  bus.gain.value = 0.6;
+  bus.connect(output);
+  resetBeat();
+  nextTime = ctx.currentTime + 0.05;
+  schedule();
+  timer = setInterval(schedule, 25);
+  playing = true;
+}
+
+function stop() {
+  clearInterval(timer);
+  const old = bus;
+  old.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
+  setTimeout(() => old.disconnect(), 200); // silences notes already booked
+  playing = false;
+}
+
+// ---------- Microphone ----------
+const micButton = document.getElementById("mic");
+
+async function startMic() {
+  const request = ++micRequest;
+  try {
+    setupAudio(); // must happen during the click
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    });
+    // The person chose something else while the permission box was open
+    if (request !== micRequest) return stream.getTracks().forEach(t => t.stop());
+    if (playing) stop();
+    const source = ctx.createMediaStreamSource(stream);
+    source.connect(tap); // analysers only, so no echo or feedback
+    mic = { stream, source };
+    resetBeat();
+    draw();
+  } catch (error) {
+    document.getElementById("tempo").textContent = error.name === "NotAllowedError"
+      ? "Microphone blocked. Allow it in your browser settings, then press Mic."
+      : "Could not open a microphone. Check that one is connected.";
+  }
+}
+
+function stopMic() {
+  micRequest++;
+  if (!mic) return;
+  mic.source.disconnect();
+  mic.stream.getTracks().forEach(t => t.stop()); // turns off the recording light
+  mic = null;
+}
+
+micButton.onclick = () => {
+  if (mic) { stopMic(); draw(); } else startMic();
+};
+
+const playButton = document.getElementById("play");
+const tracksBox = document.getElementById("tracks");
+
+function draw() {
+  const t = TRACKS[current];
+  document.getElementById("title").textContent = mic ? "Microphone" : t.name;
+  document.getElementById("tempo").textContent = mic ? "Listening live" : t.bpm + " BPM";
+  micButton.setAttribute("aria-pressed", !!mic);
+  document.getElementById("icon").setAttribute("d", playing ? "M6 5h4v14H6zM14 5h4v14h-4z" : "M8 5v14l11-7z");
+  playButton.setAttribute("aria-label", playing ? "Pause" : "Play");
+  [...tracksBox.children].forEach((b, i) => b.setAttribute("aria-pressed", i === current));
+}
+
+// Pause keeps your place in the track
+playButton.onclick = () => { playing ? stop() : start(); draw(); };
+
+TRACKS.forEach((t, i) => {
+  const b = document.createElement("button");
+  b.textContent = t.name;
+  b.onclick = () => {
+    if (i === current && !mic) return;
+    stopMic();
+    const wasPlaying = playing;
+    if (wasPlaying) stop();
+    current = i;
+    step = 0;
+    if (wasPlaying) start();
+    draw();
+  };
+  tracksBox.appendChild(b);
+});
+
+// ---------- Visuals ----------
+const canvas = document.getElementById("stage");
+const paint = canvas.getContext("2d");
+const COLORS = ["#3DFFA8", "#3AB8FF", "#9B6BFF"];
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+let mode = 0;
+
+[...document.getElementById("modes").children].forEach((b, i, all) => {
+  b.onclick = () => {
+    mode = i;
+    particles = [];
+    [...all].forEach((other, j) => other.setAttribute("aria-pressed", j === i));
+  };
+});
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = innerWidth * dpr;
+  canvas.height = innerHeight * dpr;
+  paint.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener("resize", resize);
+resize();
+
+// Loudness (0 to 1) between two frequencies in Hz
+function level(from, to) {
+  if (!analyser) return 0;
+  const hz = ctx.sampleRate / analyser.fftSize; // width of one data slot
+  const at = x => {
+    const i = Math.floor(x);
+    return levels[i] + (levels[i + 1] - levels[i]) * (x - i);
+  };
+  let loudest = Math.max(at(from / hz), at(to / hz));
+  for (let i = Math.ceil(from / hz); i <= to / hz; i++) loudest = Math.max(loudest, levels[i]);
+  return loudest / 255;
+}
+
+// Logarithmic scale: every bar covers the same musical distance, 40 Hz to 12,000 Hz
+function spectrum(count) {
+  const f = i => 40 * Math.pow(300, i / count);
+  return Array.from({ length: count }, (_, i) => Math.pow(level(f(i), f(i + 1)), 1.6));
+}
+
+function addLine(x1, y1, x2, y2) {
+  paint.moveTo(x1, y1);
+  paint.lineTo(x2, y2);
+}
+
+// ---------- Beat and tempo ----------
+let history = [], hits = [], lastBeat = 0, lastGuess = 0, flash = 0, particles = [], lastFrame = 0;
+
+function resetBeat() {
+  history = [];
+  hits = [];
+  lastGuess = ctx.currentTime;
+  document.getElementById("detected").textContent = "Detected: -- BPM";
+}
+
+// A beat is bass energy jumping well above its average of the last second
+function isBeat(now) {
+  bassAnalyser.getFloatTimeDomainData(bassWave);
+  const energy = bassWave.reduce((sum, v) => sum + v * v, 0) / bassWave.length;
+  const average = history.reduce((sum, h) => sum + h.energy, 0) / (history.length || 1);
+  history.push({ time: now, energy });
+  while (history[0].time < now - 1) history.shift();
+  // At most 3 beats a second, so the flashing stays gentle
+  if (energy < (mic ? 0.0005 : 0.01) || energy < average * 1.4 || now - lastBeat < 0.34) return false;
+  lastBeat = now;
+  return true;
+}
+
+// Tempo: find the beat length at which the last 8 seconds of hits best repeat
+function findBpm(list, now) {
+  const data = new Float32Array(800); // 8 seconds in 10 ms slots
+  for (const h of list) {
+    const slot = Math.round((h.time - (now - 8)) * 100);
+    for (let d = -3; d <= 3; d++)
+      if (data[slot + d] !== undefined) data[slot + d] += h.strength * (4 - Math.abs(d));
+  }
+  const mean = data.reduce((a, b) => a + b) / data.length;
+  for (let i = 0; i < data.length; i++) data[i] -= mean;
+  const match = lag => {
+    const whole = Math.floor(lag), part = lag - whole;
+    let sum = 0;
+    for (let i = whole + 1; i < data.length; i++)
+      sum += data[i] * (data[i - whole] * (1 - part) + data[i - whole - 1] * part);
+    return sum / (data.length - lag);
+  };
+  let best = 0, bestScore = -Infinity;
+  for (let bpm = 80; bpm <= 165; bpm += 0.5) {
+    const beat = 6000 / bpm;
+    const prefer = Math.exp(-0.5 * (Math.log2(bpm / 115) / 0.6) ** 2);
+    const score = (match(beat) + match(beat * 2) + match(beat * 4)) * prefer;
+    if (score > bestScore) { bestScore = score; best = bpm; }
+  }
+  return Math.round(best);
+}
+
+function listen(now) {
+  hitAnalyser.getByteFrequencyData(hitNow);
+  let strength = 0;
+  for (let i = 0; i < hitNow.length; i++) strength += Math.max(0, hitNow[i] - hitBefore[i]);
+  hitBefore.set(hitNow);
+  hits.push({ time: now, strength: strength / 1000 });
+  while (hits[0].time < now - 8) hits.shift();
+  if (now - lastGuess > 1 && now - hits[0].time > 5) {
+    lastGuess = now;
+    document.getElementById("detected").textContent = "Detected: " + findBpm(hits, now) + " BPM";
+  }
+  if (isBeat(now)) {
+    flash = 1;
+    burst();
+  }
+}
+
+function burst() {
+  if (mode !== 2) return;
+  for (let i = 0; i < (calm.matches ? 15 : 70); i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 100 + Math.random() * 350;
+    particles.push({ x: 0, y: 0, dx: Math.cos(angle) * speed, dy: Math.sin(angle) * speed,
+      life: 1, size: 1.5 + Math.random() * 3, color: COLORS[i % 3] });
+  }
+}
+
+function drawParticles(cx, cy, seconds) {
+  particles = particles.filter(p => (p.life -= seconds * 0.6) > 0);
+  paint.save();
+  paint.globalCompositeOperation = "lighter";
+  for (const p of particles) {
+    p.x += p.dx * seconds;
+    p.y += p.dy * seconds;
+    paint.fillStyle = p.color;
+    // A faint large dot behind a bright small one makes the glow
+    for (const [scale, alpha] of [[3, 0.15], [1, 1]]) {
+      paint.globalAlpha = p.life * alpha;
+      paint.beginPath();
+      paint.arc(cx + p.x, cy + p.y, p.size * scale, 0, Math.PI * 2);
+      paint.fill();
+    }
+  }
+  paint.restore();
+}
+
+function render(stamp = 0) {
+  requestAnimationFrame(render);
+  if (analyser) analyser.getByteFrequencyData(levels);
+  paint.clearRect(0, 0, innerWidth, innerHeight);
+
+  // Draw in the free space between the title and the controls
+  const top = document.querySelector("main").getBoundingClientRect().bottom;
+  const bottom = document.querySelector(".bar").getBoundingClientRect().top;
+  let cx = innerWidth / 2;
+  let cy = (top + bottom) / 2;
+  const space = Math.max(bottom - top - 40, 80);
+
+  const seconds = Math.min((stamp - lastFrame) / 1000, 0.05);
+  lastFrame = stamp;
+  if (playing || mic) listen(ctx.currentTime);
+  flash *= Math.exp(-seconds * 8);
+
+  if (flash > 0.01 && !calm.matches) {
+    const light = paint.createRadialGradient(cx, cy, 0, cx, cy, Math.max(innerWidth, innerHeight) * 0.7);
+    light.addColorStop(0, COLORS[2]);
+    light.addColorStop(1, COLORS[1] + "00");
+    paint.globalAlpha = flash * 0.22;
+    paint.fillStyle = light;
+    paint.fillRect(0, 0, innerWidth, innerHeight);
+    paint.globalAlpha = 1;
+  }
+
+  if (mode === 2) return drawParticles(cx, cy, seconds);
+
+  // Shake the ring on each beat
+  if (mode === 1 && !calm.matches) {
+    cx += (Math.random() - 0.5) * flash * 14;
+    cy += (Math.random() - 0.5) * flash * 14;
+  }
+
+  let color;
+  paint.beginPath();
+
+  if (mode === 0) {
+    const count = innerWidth < 600 ? 36 : 72;
+    const width = Math.min(innerWidth - 40, 1100);
+    const gap = width / count;
+    color = paint.createLinearGradient(cx - width / 2, 0, cx + width / 2, 0);
+    COLORS.forEach((c, i) => color.addColorStop(i / 2, c));
+    paint.lineWidth = gap * 0.55;
+    spectrum(count).forEach((v, i) => {
+      const x = cx - width / 2 + gap * (i + 0.5);
+      const half = 1 + v * (space / 2 - gap);
+      addLine(x, cy - half, x, cy + half);
+    });
+  } else {
+    const count = 64; // per side: low notes at the top, high at the bottom
+    const size = Math.min(space, innerWidth - 40) / 2;
+    const bass = calm.matches ? 0 : Math.pow(level(40, 150), 3);
+    const radius = size * (0.5 + bass * 0.12);
+    color = paint.createConicGradient(-Math.PI / 2, cx, cy);
+    [0, 1, 2, 1, 0].forEach((c, i) => color.addColorStop(i / 4, COLORS[c]));
+    paint.lineWidth = Math.max(radius * Math.PI / count * 0.5, 1.5);
+    spectrum(count).forEach((v, i) => {
+      const angle = (i + 0.5) / count * Math.PI;
+      const end = radius + 1 + v * size * 0.36;
+      for (const side of [1, -1]) {
+        const x = Math.sin(angle) * side, y = -Math.cos(angle);
+        addLine(cx + x * radius, cy + y * radius, cx + x * end, cy + y * end);
+      }
+    });
+  }
+
+  paint.lineCap = "round";
+  paint.strokeStyle = color;
+  paint.shadowColor = COLORS[1];
+  paint.shadowBlur = 18;
+  paint.stroke();
+}
+render();
+
+// ---------- Themes ----------
+const THEMES = {
+  Aurora: ["#3DFFA8", "#3AB8FF", "#9B6BFF"],
+  Sunset: ["#FFC15C", "#FF5C8A", "#A45CFF"],
+  Ocean: ["#7CFFF0", "#2FA8FF", "#4C5CFF"],
+  Frost: ["#FFFFFF", "#B8D4FF", "#8C9BC4"]
+};
+const themesBox = document.getElementById("themes");
+
+Object.entries(THEMES).forEach(([name, colors], i) => {
+  const b = document.createElement("button");
+  b.title = name;
+  b.setAttribute("aria-label", name + " theme");
+  b.setAttribute("aria-pressed", i === 0);
+  b.style.background = `linear-gradient(135deg, ${colors.join()})`;
+  b.onclick = () => {
+    COLORS.splice(0, 3, ...colors);
+    ["--green", "--blue", "--violet"].forEach((v, j) => document.documentElement.style.setProperty(v, colors[j]));
+    [...themesBox.children].forEach(other => other.setAttribute("aria-pressed", other === b));
+  };
+  themesBox.appendChild(b);
+});
+
+// ---------- Fullscreen, keys and hiding controls ----------
+const fullButton = document.getElementById("full");
+fullButton.hidden = !document.fullscreenEnabled; // some phones do not allow it
+fullButton.onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+document.addEventListener("fullscreenchange", () => {
+  fullButton.textContent = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen";
+});
+
+let idleTimer;
+function wake() {
+  document.body.classList.remove("idle");
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => document.body.classList.add("idle"), 3000);
+}
+["mousemove", "pointerdown"].forEach(type => addEventListener(type, wake));
+wake();
+
+addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const button = document.getElementById("modes").children[["1", "2", "3"].indexOf(e.key)];
+  if (button) button.click();
+  else wake(); // so keyboard users can see the controls
+});
+
+document.addEventListener("visibilitychange", () => { if (playing) schedule(); });
+draw();
+</script>
+</body>
+</html>
